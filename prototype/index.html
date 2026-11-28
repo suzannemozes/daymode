@@ -637,7 +637,7 @@ function App(){
     <div className="settle">
       <div className="label" style={{marginTop:28}}>{new Date().toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})}</div>
       <div className="greeting">{greetingFor(st.settings.name, t)}</div>
-      <div className="sub">{todays ? <>Today is a <em style={{color:"var(--mode)",fontStyle:"italic"}}>{todays.mode}</em> day. {MODES[todays.mode].time}.</> : "Let's see what kind of day this is."}</div>
+      <div className="sub">{todays ? <>Today is a <em style={{color:"var(--mode)",fontStyle:"italic"}}>{todays.mode}</em> day.</> : "Let's see what kind of day this is."}</div>
     </div>
     <BodyBanner cyc={cyc} s={st.settings}/>
     <div className="tabs">
@@ -704,7 +704,6 @@ function App(){
           <div className="inner">
             <div className="label">Today · {new Date().toLocaleDateString("en-US",{month:"long",day:"numeric"})}</div>
             <div className="name">{todays.mode}</div>
-            <div className="time">{M.time}</div>
             <div className="medium"><i>Medium:</i> {mediumLine(todays)}</div>
             <div className="rule"></div>
             <div className="advice">{M.line}</div>
