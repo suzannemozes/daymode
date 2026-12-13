@@ -4,20 +4,6 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/*
- * Design system definition.
- *
- * The @theme inline block maps CSS custom properties to Tailwind utility
- * classes (e.g. --color-primary -> bg-primary, text-primary).
- *
- * The :root and .dark blocks define the actual color values using oklch.
- * All colors MUST use oklch format.
- *
- * To add a new semantic color:
- * 1. Add the variable to :root (light value) and .dark (dark value)
- * 2. Register it in @theme inline as --color-<name>: var(--<name>)
- */
-
 @theme inline {
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -59,16 +45,19 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+  --font-head: "Playfair Display", Georgia, serif;
+  --font-body: "EB Garamond", Georgia, serif;
+  --font-lab: Oswald, "Arial Narrow", Arial, sans-serif;
 }
 
 :root {
   --radius: 0.625rem;
   --background: oklch(1 0 0);
-  --foreground: oklch(0.129 0.042 264.695);
+  --foreground: oklch(0.13 0.004 264.695);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.129 0.042 264.695);
+  --card-foreground: oklch(0.13 0.004 264.695);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.129 0.042 264.695);
+  --popover-foreground: oklch(0.13 0.004 264.695);
   --primary: oklch(0.208 0.042 265.755);
   --primary-foreground: oklch(0.984 0.003 247.858);
   --secondary: oklch(0.968 0.007 247.896);
@@ -95,6 +84,18 @@
   --sidebar-accent-foreground: oklch(0.208 0.042 265.755);
   --sidebar-border: oklch(0.929 0.013 255.508);
   --sidebar-ring: oklch(0.704 0.04 256.788);
+
+  /* Gallery brand tokens */
+  --wall: #f4f2ee;
+  --wall-morning: #f3f3f0;
+  --wall-evening: #f6efe5;
+  --line: #d8d2c7;
+  --bronze: #8a5a2b;
+  --ink: #1c1c1c;
+  --muted-ink: #6b655d;
+  --red: #c9332a;
+  --mode: #8a5a2b;
+  --mode-tint: #f4f2ee;
 }
 
 .dark {
@@ -138,7 +139,287 @@
   }
 
   body {
-    background-color: var(--color-background);
-    color: var(--color-foreground);
+    background-color: var(--wall);
+    color: var(--ink);
+    font-family: var(--font-body);
+    font-size: 19px;
+    line-height: 1.55;
+    transition: background-color 0.6s ease;
   }
+}
+
+/* The wall warms through the day */
+body.dm-morning {
+  background-color: var(--wall-morning);
+}
+body.dm-evening {
+  background-color: var(--wall-evening);
+}
+
+/* Gentle fade-in on cards */
+@keyframes dm-settle {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+    filter: blur(2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+.dm-settle {
+  animation: dm-settle 0.45s ease-out backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dm-settle {
+    animation: none;
+  }
+  body {
+    transition: none;
+  }
+}
+
+/* Gallery typography helpers */
+.dm-head {
+  font-family: var(--font-head);
+}
+.dm-body {
+  font-family: var(--font-body);
+}
+.dm-lab {
+  font-family: var(--font-lab);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+.dm-label {
+  font-family: var(--font-lab);
+  font-weight: 500;
+  font-size: 0.74rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--bronze);
+}
+.dm-note {
+  color: var(--muted-ink);
+  font-style: italic;
+  font-size: 0.97rem;
+}
+.dm-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  padding: 24px 26px;
+}
+.dm-chip {
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink);
+  padding: 9px 15px;
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 1.02rem;
+  cursor: pointer;
+  min-height: 44px;
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+.dm-chip:hover {
+  border-color: var(--ink);
+}
+.dm-chip.on {
+  background: var(--ink);
+  color: #fff;
+  border-color: var(--ink);
+}
+.dm-btn {
+  background: var(--ink);
+  color: #fff;
+  border: 0;
+  border-radius: 8px;
+  padding: 13px 20px;
+  font-family: var(--font-lab);
+  font-weight: 500;
+  font-size: 0.82rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-block;
+  min-height: 44px;
+}
+.dm-btn.outline {
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--ink);
+}
+.dm-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+.dm-quiet {
+  background: none;
+  border: 0;
+  font-family: var(--font-lab);
+  font-weight: 500;
+  font-size: 0.74rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--bronze);
+  cursor: pointer;
+  padding: 12px 0;
+  min-height: 44px;
+}
+.dm-rule {
+  width: 40px;
+  height: 1px;
+  background: var(--bronze);
+  margin: 14px 0;
+}
+
+/* Gallery tabs */
+.dm-tabs {
+  display: flex;
+  gap: 26px;
+  border-bottom: 1px solid var(--line);
+}
+.dm-tab {
+  background: none;
+  border: 0;
+  padding: 10px 0 12px;
+  font-family: var(--font-lab);
+  font-weight: 500;
+  font-size: 0.8rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--muted-ink);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  min-height: 44px;
+}
+.dm-tab.on {
+  color: var(--ink);
+  border-bottom-color: var(--ink);
+}
+.dm-tab .no {
+  color: var(--bronze);
+  margin-right: 6px;
+}
+
+/* Today's mode, hung like a work on the wall */
+.dm-mode {
+  display: grid;
+  grid-template-columns: 12px 1fr;
+  background: #fff;
+  border: 1px solid var(--line);
+}
+.dm-mode .strip {
+  background: var(--mode);
+}
+.dm-mode .inner {
+  padding: 30px 32px;
+  background: var(--mode-tint);
+}
+.dm-mode .name {
+  font-family: var(--font-head);
+  font-style: italic;
+  font-weight: 500;
+  font-size: 3.4rem;
+  line-height: 1;
+  margin: 6px 0 2px;
+}
+.dm-mode .time {
+  font-family: var(--font-lab);
+  font-weight: 500;
+  font-size: 0.74rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--mode);
+}
+.dm-mode .medium {
+  margin-top: 14px;
+  font-size: 0.98rem;
+  color: var(--muted-ink);
+}
+.dm-mode .medium i {
+  color: var(--ink);
+  font-style: italic;
+}
+.dm-mode .advice {
+  font-size: 1.18rem;
+  margin: 14px 0 18px;
+}
+
+/* The dark room (evening) */
+.dm-dark {
+  background: var(--ink);
+  color: #ede9e2;
+  border-color: var(--ink);
+}
+.dm-dark .dm-label {
+  color: #c9a57e;
+}
+.dm-dark .dm-note {
+  color: #b9b2a8;
+}
+.dm-dark .dm-chip {
+  background: transparent;
+  color: #ede9e2;
+  border-color: #4a4641;
+}
+.dm-dark .dm-chip:hover {
+  border-color: #ede9e2;
+}
+.dm-dark .dm-chip.on {
+  background: #ede9e2;
+  color: var(--ink);
+  border-color: #ede9e2;
+}
+.dm-dark .dm-kind {
+  color: #c9a57e;
+}
+.dm-kind {
+  font-family: var(--font-head);
+  font-style: italic;
+  font-weight: 500;
+  font-size: 1.2rem;
+  line-height: 1.4;
+  color: var(--bronze);
+  margin-top: 12px;
+}
+
+/* Tables */
+.dm-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.97rem;
+}
+.dm-table td,
+.dm-table th {
+  border-bottom: 1px solid var(--line);
+  padding: 8px 6px;
+  text-align: left;
+}
+.dm-table th {
+  font-family: var(--font-lab);
+  font-weight: 500;
+  font-size: 0.7rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--bronze);
+}
+
+/* History holds thirteen columns, so it runs smaller to stay on one screen. */
+.dm-table.tight {
+  font-size: 0.8rem;
+}
+.dm-table.tight td,
+.dm-table.tight th {
+  padding: 7px 4px;
+}
+.dm-table.tight th {
+  font-size: 0.6rem;
+  letter-spacing: 0.1em;
 }

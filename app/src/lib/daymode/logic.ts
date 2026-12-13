@@ -9,7 +9,13 @@ export type Entry = {
   sleepQuality: number; // 1–5
   drinks: number; // 0–6 (6 = 6+)
   energy: number; // 1–5
+  mood?: number | undefined; // 1–5, asked but not scored
+  lowMood?: boolean | undefined; // true when mood is 1, or two low-mood days in a row
   moved?: boolean | undefined;
+  sex?: boolean | undefined; // yesterday — patterns only
+  irl?: boolean | undefined; // time with people in person yesterday — patterns only
+  plunge?: boolean | undefined; // cold plunge yesterday — patterns only
+  felt?: number | null | undefined; // 1–5, how she felt — patterns only, not scored
   writing?: number | null | undefined; // minutes; null = skipped; undefined = not asked
   cycleDay?: number | null | undefined;
   phase?: Phase | null | undefined;
@@ -17,21 +23,26 @@ export type Entry = {
   mode?: Mode | null | undefined;
   rating?: number | null | undefined;
   sample?: boolean | undefined;
+  backfilled?: boolean | undefined; // logged later from a missed-day prompt
+  forgotten?: boolean | undefined; // "I don't remember" — never brings the look-back back
 };
 
 export type Settings = {
+  name?: string | undefined;
   dob?: string | undefined;
   cycleOn: boolean;
   usualLength: number;
+  lutealLength: number; // days from ovulation to the next period (10–16, default 13)
   notion: { Peak: string; Steady: string; "Wind-down": string; Restore: string };
   reminderTime: string; // HH:MM
-  aiAnswer?: string | undefined;
-  aiDate?: string | undefined;
+  skippedDays?: string[] | undefined; // dates the user chose not to backfill
 };
 
 export const DEFAULT_SETTINGS: Settings = {
+  name: "",
   cycleOn: true,
   usualLength: 28,
+  lutealLength: 13,
   notion: { Peak: "", Steady: "", "Wind-down": "", Restore: "" },
   reminderTime: "08:00",
 };
@@ -75,34 +86,40 @@ export function ageFrom(dob?: string): number | null {
 // ============================================================
 // THE MODE RULES (edit here) — scoring and thresholds
 // ============================================================
-export function dayScore(e: {
-  sleepHours: number;
-  sleepQuality: number;
-  drinks: number;
-  energy: number;
-  phase?: Phase | null;
-}): number {
+// Cycle-day adjustment to the day's score. The research's clearest signal is falling
+// estradiol, so the caution windows are around bleeding (days 1–3), just after
+// ovulation (2 days), and the last 3 days of the cycle.
+export function cycleAdj(day: number, len: number, luteal = 13): number {
+  const ov = len - luteal;
+  if (day <= 3) return -1; // around bleeding
+  if (day <= 5) return 0; // recovering
+  if (day <= ov) return 1; // rising estrogen: the steadiest stretch
+  if (day <= ov + 2) return -1; // post-ovulation dip
+  if (day > len - 3) return -1; // premenstrual drop
+  return 0; // mid-luteal
+}
+
+export function dayScore(
+  e: { sleepHours: number; sleepQuality: number; drinks: number; energy: number },
+  adj = 0,
+): number {
   const sh = e.sleepHours >= 8 ? 2 : e.sleepHours >= 7 ? 1 : e.sleepHours >= 6 ? 0 : -2;
   const q = (v: number) => (v >= 5 ? 2 : v === 4 ? 1 : v === 3 ? 0 : v === 2 ? -1 : -2);
   const sq = q(e.sleepQuality);
   const en = q(e.energy);
   const dr = -Math.min(e.drinks, 5);
-  const ph = e.phase
-    ? e.phase === "Menstrual"
-      ? -1
-      : e.phase === "Follicular"
-        ? 1
-        : e.phase === "Ovulatory"
-          ? 1
-          : e.phase === "Early luteal"
-            ? 0
-            : -1
-    : 0;
-  return sh + sq + en + dr + ph;
+  return sh + sq + en + dr + adj;
 }
 
-export function modeFor(score: number, energy: number): Mode {
-  if (energy === 1) return "Restore";
+// Mood isn't added to the score, but very low mood, or two low-mood days in a row, means Restore.
+export function modeFor(
+  score: number,
+  energy: number,
+  mood?: number | null | undefined,
+  prevMood?: number | null | undefined,
+): Mode {
+  if (energy === 1 || mood === 1) return "Restore";
+  if (mood != null && mood <= 2 && prevMood != null && prevMood <= 2) return "Restore";
   if (score >= 4) return "Peak";
   if (score >= 1) return "Steady";
   if (score >= -2) return "Wind-down";
@@ -135,11 +152,17 @@ export function usedCycleLength(
   return { len: Math.min(45, Math.max(21, usualLength || 28)), fromLog: false };
 }
 
-export function phaseForDay(day: number, len: number): Phase {
-  const ov = len - 14;
+// Luteal length: real-world average is about 12–13 days, so default 13.
+// Ovulation day = cycle length − luteal length.
+export function lutealOf(s: Settings): number {
+  return Math.max(10, Math.min(16, Number(s.lutealLength) || 13));
+}
+
+export function phaseForDay(day: number, len: number, luteal = 13): Phase {
+  const ov = len - luteal;
   if (day <= 5) return "Menstrual";
   if (day <= ov - 2) return "Follicular";
-  if (day <= ov + 1) return "Ovulatory";
+  if (day <= ov) return "Ovulatory";
   if (day <= len - 5) return "Early luteal";
   return "Late luteal";
 }
@@ -150,6 +173,7 @@ export type CycleInfo = {
   len: number;
   fromLog: boolean;
   phase: Phase | null;
+  adj: number; // cycle-day score adjustment for today
   overdue: boolean;
   periodDay: number | null;
   menopause: boolean;
@@ -207,6 +231,7 @@ export function cycleInfo(dateISO: string, periods: string[], settings: Settings
       len: 0,
       fromLog: false,
       phase: null,
+      adj: 0,
       overdue: false,
       periodDay: null,
       menopause,
@@ -219,7 +244,7 @@ export function cycleInfo(dateISO: string, periods: string[], settings: Settings
   const { len, fromLog } = usedCycleLength(p, settings.usualLength);
   const cycleDay = daysBetween(last, dateISO) + 1;
   const overdue = !menopause && cycleDay > len + 6;
-  const phase = menopause || overdue ? null : phaseForDay(cycleDay, len);
+  const phase = menopause || overdue ? null : phaseForDay(cycleDay, len, lutealOf(settings));
   const periodDay = cycleDay <= 5 ? cycleDay : null;
   return {
     onLog: true,
@@ -227,12 +252,46 @@ export function cycleInfo(dateISO: string, periods: string[], settings: Settings
     len,
     fromLog,
     phase,
+    adj: phase ? cycleAdj(cycleDay, len, lutealOf(settings)) : 0,
     overdue,
     periodDay,
     menopause,
     lifeNotes: notes,
     periSignal,
   };
+}
+
+// Recalculate one saved entry's cycle day and phase against the current period
+// log. Used when a period start is added or removed: score and mode stay as
+// they were, only cycle day and phase update.
+export function cycleForDate(
+  dateISO: string,
+  periods: string[],
+  settings: Settings,
+): { cycleDay: number | null; phase: Phase | null } {
+  const upto = sortedPeriods(periods).filter((p) => p <= dateISO);
+  const c = cycleInfo(dateISO, upto, settings);
+  return { cycleDay: c.onLog ? c.cycleDay : null, phase: c.phase };
+}
+
+// ---------- missed days ----------
+// A missed day = a date in the last 7 (before today), after the first-ever
+// check-in, with no entry at all, and not in the saved skippedDays list.
+export function missedDays(
+  entries: Entry[],
+  skipped: string[] | undefined,
+  today: string,
+): string[] {
+  if (!entries.length) return [];
+  const first = entries.map((e) => e.date).sort()[0]!;
+  const have = new Set(entries.map((e) => e.date));
+  const skip = new Set(skipped ?? []);
+  const out: string[] = [];
+  for (let k = 7; k >= 1; k--) {
+    const ds = addDays(today, -k);
+    if (ds > first && !have.has(ds) && !skip.has(ds)) out.push(ds);
+  }
+  return out;
 }
 
 // ---------- two-week look-ahead ----------
@@ -273,7 +332,7 @@ export function lookAhead(
     const date = addDays(from, i);
     const cycleDay = daysBetween(last, date) + 1;
     const dayInCycle = ((cycleDay - 1) % len) + 1;
-    const phase = phaseForDay(dayInCycle, len);
+    const phase = phaseForDay(dayInCycle, len, lutealOf(settings));
     const isNextPeriod = daysBetween(last, date) === len;
     let tone: LookDay["tone"] = "steady";
     if (ownPattern) {
@@ -281,61 +340,151 @@ export function lookAhead(
       if (a >= 3.8) tone = "strong";
       else if (a <= 2.8) tone = "lighter";
     } else {
-      if (phase === "Follicular" || phase === "Ovulatory") tone = "strong";
-      else if (phase === "Late luteal" || (phase === "Menstrual" && dayInCycle <= 2))
-        tone = "lighter";
+      const a = cycleAdj(dayInCycle, len, lutealOf(settings));
+      if (a > 0) tone = "strong";
+      else if (a < 0) tone = "lighter";
     }
     days.push({ date, phase, isNextPeriod, tone });
   }
   return { days, ownPattern };
 }
 
-// ---------- sample data (6 weeks) ----------
+// ---------- sample data (6 weeks, matches the prototype's generator) ----------
 export function makeSampleData(): { entries: Entry[]; periods: string[] } {
   const entries: Entry[] = [];
   const periods: string[] = [];
-  const start = addDays(todayISO(), -42);
-  periods.push(addDays(start, 2), addDays(start, 29));
+  const N = 42;
+  const start = addDays(todayISO(), -N);
+  // Two logged period starts, 28 days apart, so the low-mood pattern card can appear.
+  // dayN below counts from the first of these, so the dips land in each window.
+  periods.push(addDays(start, 0), addDays(start, 28));
+  const firstStart = parseISO(periods[0]!);
   let seed = 7;
   const rnd = () => {
-    seed = (seed * 1103515245 + 12345) % 2147483648;
-    return seed / 2147483648;
+    seed = (seed * 9301 + 49297) % 233280;
+    return seed / 233280;
   };
-  const pick = <T>(arr: T[]): T => arr[Math.floor(rnd() * arr.length)]!;
-  for (let i = 0; i < 42; i++) {
+  for (let i = 0; i < N; i++) {
     const date = addDays(start, i);
-    const hours = pick([5.5, 6.5, 7.5, 7.5, 8.5, 9.5]);
-    const quality = 1 + Math.floor(rnd() * 5);
-    const drinks = Math.floor(rnd() * 4);
-    const energy = Math.max(1, Math.min(5, quality + (rnd() > 0.7 ? 1 : 0) - (drinks > 1 ? 1 : 0)));
-    const info = cycleInfo(
-      date,
-      periods.filter((p) => p <= date),
-      { ...DEFAULT_SETTINGS, cycleOn: true },
+    const dayN = Math.floor(daysBetween(isoOf(firstStart), date)) + 1;
+    const phase =
+      dayN <= 5
+        ? "Menstrual"
+        : dayN < 13
+          ? "Follicular"
+          : dayN <= 15
+            ? "Ovulatory"
+            : dayN <= 23
+              ? "Early luteal"
+              : "Late luteal";
+    const d = parseISO(date);
+    const weekend = d.getDay() === 6 || d.getDay() === 0;
+    const r = rnd();
+    const drinks = weekend
+      ? r < 0.3
+        ? 0
+        : r < 0.6
+          ? 2
+          : r < 0.85
+            ? 3
+            : 4
+      : r < 0.75
+        ? 0
+        : r < 0.92
+          ? 1
+          : 2;
+    const sleepHours = drinks >= 3 ? 6.5 : [7.5, 8.5, 8.5, 9.5, 7.5][Math.floor(rnd() * 5)]!;
+    const sleepQuality = Math.max(
+      1,
+      Math.min(
+        5,
+        (drinks >= 2 ? 2 : 4) + (rnd() < 0.5 ? 0 : 1) - (phase === "Late luteal" ? 1 : 0),
+      ),
     );
-    const score = dayScore({
-      sleepHours: hours,
-      sleepQuality: quality,
-      drinks,
-      energy,
-      phase: info.phase,
+    const energy = Math.max(
+      1,
+      Math.min(
+        5,
+        sleepQuality +
+          (phase === "Follicular" || phase === "Ovulatory" ? 1 : 0) -
+          (rnd() < 0.3 ? 1 : 0),
+      ),
+    );
+    const moved = rnd() < (drinks >= 2 ? 0.3 : 0.65);
+    // Mood dips 5 days before through 2 days after each logged period, so the
+    // two-cycle pattern card can appear.
+    const nearPeriod = periods.some((p) => {
+      const before = daysBetween(date, p);
+      const after = daysBetween(p, date);
+      return before <= 5 && after <= 2;
     });
-    const mode = modeFor(score, energy);
+    const mood = Math.max(
+      1,
+      Math.min(
+        5,
+        4 -
+          (nearPeriod ? 2 : 0) -
+          (drinks >= 3 ? 1 : 0) +
+          (rnd() < 0.3 ? 1 : 0) -
+          (rnd() < 0.15 ? 1 : 0),
+      ),
+    );
+    const score = dayScore({ sleepHours, sleepQuality, drinks, energy }, cycleAdj(dayN, 28, 13));
+    const prevMood = entries[entries.length - 1]?.mood;
+    const mode = modeFor(score, energy, mood, prevMood);
+    const base =
+      { Peak: 75, Steady: 45, "Wind-down": 15, Restore: 0 }[mode]! +
+      (moved ? 15 : 0) +
+      (rnd() < 0.3 ? -30 : 0);
+    const writing =
+      i < N - 1
+        ? [0, 15, 45, 75, 100].reduce(
+            (b, v) => (Math.abs(v - base) < Math.abs(b - base) ? v : b),
+            0,
+          )
+        : undefined;
+    const rating =
+      i === N - 1
+        ? null
+        : Math.max(
+            1,
+            Math.min(5, Math.round(3 + score / 3.5 + (moved ? 0.4 : -0.2) + (rnd() - 0.5))),
+          );
+    const felt =
+      rating === null ? undefined : Math.max(1, Math.min(5, rating + (rnd() < 0.35 ? -1 : 0)));
     entries.push({
       date,
-      sleepHours: hours,
-      sleepQuality: quality,
+      sleepHours,
+      sleepQuality,
       drinks,
       energy,
-      moved: rnd() > 0.4,
-      writing: pick([0, 0, 15, 45, 45, 75, 100]),
-      cycleDay: info.onLog ? info.cycleDay : null,
-      phase: info.phase,
+      mood,
+      moved,
+      sex: rnd() < 0.3,
+      irl: rnd() < 0.55,
+      plunge: rnd() < 0.25,
+      felt,
+      writing,
+      cycleDay: dayN,
+      phase,
       score,
       mode,
-      rating: Math.max(1, Math.min(5, Math.round(2.5 + score / 3 + (rnd() - 0.5)))),
+      rating,
       sample: true,
     });
   }
   return { entries, periods };
+}
+
+// ---------- low mood clustering around the period, two cycles running ----------
+export function lowMoodPattern(entries: Entry[], periods: string[]): boolean {
+  const starts = sortedPeriods(periods);
+  if (starts.length < 3) return false;
+  const flagged = starts.slice(-2).map((next) => {
+    const win = entries.filter(
+      (e) => e.mood != null && daysBetween(e.date, next) <= 5 && daysBetween(next, e.date) <= 2,
+    );
+    return win.filter((e) => (e.mood ?? 5) <= 2).length >= 2;
+  });
+  return flagged.every(Boolean);
 }

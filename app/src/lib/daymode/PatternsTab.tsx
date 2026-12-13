@@ -1,63 +1,19 @@
 import { useMemo, useState } from "react";
 import {
   MODES,
-  PHASE_TINT,
   PHASE_ABBR,
   RATING_WORDS,
+  MOOD_LABELS,
   type Mode,
   type Phase,
 } from "@/lib/daymode/content";
 import type { Entry, Settings } from "./logic";
-import { cycleLengths, prettyDate, sortedPeriods } from "./logic";
-import { store } from "./storage";
-import { askAI } from "./ai.functions";
-
-const avg = (a: number[]) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
-
-function Bar({
-  label,
-  value,
-  max,
-  color,
-  note,
-}: {
-  label: string;
-  value: number;
-  max: number;
-  color: string;
-  note: string;
-}) {
-  return (
-    <div className="flex items-center gap-2 text-sm">
-      <span className="w-28 shrink-0 truncate">{label}</span>
-      <div className="h-5 flex-1 rounded bg-neutral-100">
-        <div
-          className="h-5 rounded"
-          style={{ width: `${max > 0 ? (value / max) * 100 : 0}%`, backgroundColor: color }}
-        />
-      </div>
-      <span className="w-20 shrink-0 text-right text-xs text-neutral-600">{note}</span>
-    </div>
-  );
-}
-
-function Card({
-  title,
-  expl,
-  children,
-}: {
-  title: string;
-  expl: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="rounded-lg border border-neutral-200 bg-white p-4">
-      <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">{title}</h3>
-      <p className="mb-3 text-xs italic text-neutral-500">{expl}</p>
-      {children}
-    </div>
-  );
-}
+import { ageFrom, cycleLengths, lutealOf, lowMoodPattern, sortedPeriods } from "./logic";
+import { toCSV } from "./storage";
+import { CycleMap } from "./CycleMap";
+import { Bar, BLUE, Card, DUSK, avg, comparisonsFor } from "./charts";
+import { FeltCard } from "./FeltCard";
+import { SixWeeks } from "./SixWeeks";
 
 export function PatternsTab({
   entries,
@@ -68,51 +24,20 @@ export function PatternsTab({
   periods: string[];
   settings: Settings;
 }) {
-  const rated = entries.filter((e) => e.rating);
-  const [aiBusy, setAiBusy] = useState(false);
+  // Backfilled days have no morning inputs, so they can't join the
+  // sleep/drinks/energy/movement comparisons or the writing-flow analysis.
+  const rated = entries.filter((e) => e.rating && !e.backfilled);
+  // Backfilled days DO have a rating and a phase, so they stay in the cycle
+  // charts and phase averages.
+  const ratedWithBackfill = entries.filter((e) => e.rating);
+  const [copied, setCopied] = useState(false);
 
   // ---- rating comparisons ----
-  const comparisons = useMemo(() => {
-    const mk = (label: string, yes: Entry[], no: Entry[]) => ({ label, yes, no });
-    const cands = [
-      mk(
-        "No drinks",
-        rated.filter((e) => e.drinks === 0),
-        rated.filter((e) => e.drinks > 0),
-      ),
-      mk(
-        "8+ hours sleep",
-        rated.filter((e) => e.sleepHours >= 8),
-        rated.filter((e) => e.sleepHours < 8),
-      ),
-      mk(
-        "Sleep quality 4–5",
-        rated.filter((e) => e.sleepQuality >= 4),
-        rated.filter((e) => e.sleepQuality < 4),
-      ),
-      mk(
-        "Energy 4–5",
-        rated.filter((e) => e.energy >= 4),
-        rated.filter((e) => e.energy < 4),
-      ),
-      mk(
-        "Moved the day before",
-        rated.filter((e) => e.moved === true),
-        rated.filter((e) => e.moved === false),
-      ),
-    ];
-    return cands
-      .filter((c) => c.yes.length >= 2 && c.no.length >= 2)
-      .map((c) => ({
-        ...c,
-        diff: avg(c.yes.map((e) => e.rating!)) - avg(c.no.map((e) => e.rating!)),
-      }))
-      .sort((a, b) => b.diff - a.diff);
-  }, [rated]);
+  const comparisons = useMemo(() => comparisonsFor(rated, (e) => e.rating!), [rated]);
 
   const phaseAvgs = useMemo(() => {
     const m = new Map<Phase, number[]>();
-    for (const e of rated)
+    for (const e of ratedWithBackfill)
       if (e.phase) {
         const arr = m.get(e.phase) ?? [];
         arr.push(e.rating!);
@@ -121,7 +46,7 @@ export function PatternsTab({
     return [...m.entries()]
       .filter(([, a]) => a.length >= 2)
       .map(([p, a]) => ({ phase: p, avg: avg(a), n: a.length }));
-  }, [rated]);
+  }, [ratedWithBackfill]);
 
   const recipe = useMemo(() => {
     const fives = rated.filter((e) => e.rating === 5);
@@ -139,7 +64,9 @@ export function PatternsTab({
   }, [rated]);
 
   // ---- writing flow ----
-  const withWriting = entries.filter((e) => e.writing !== undefined && e.writing !== null);
+  const withWriting = entries.filter(
+    (e) => !e.backfilled && e.writing !== undefined && e.writing !== null,
+  );
   const writingFlow = useMemo(() => {
     if (withWriting.length < 5) return null;
     const conds: { label: string; sentence: string; with: Entry[]; without: Entry[] }[] = [
@@ -172,6 +99,24 @@ export function PatternsTab({
         sentence: "After waking with good energy",
         with: withWriting.filter((e) => e.energy >= 4),
         without: withWriting.filter((e) => e.energy < 4),
+      },
+      {
+        label: "sex the day before",
+        sentence: "After sex the day before",
+        with: withWriting.filter((e) => e.sex === true),
+        without: withWriting.filter((e) => e.sex === false),
+      },
+      {
+        label: "time with people in person the day before",
+        sentence: "After real-life time with people the day before",
+        with: withWriting.filter((e) => e.irl === true),
+        without: withWriting.filter((e) => e.irl === false),
+      },
+      {
+        label: "a cold plunge the day before",
+        sentence: "After a cold plunge the day before",
+        with: withWriting.filter((e) => e.plunge === true),
+        without: withWriting.filter((e) => e.plunge === false),
       },
     ];
     return conds
@@ -210,23 +155,19 @@ export function PatternsTab({
   }, [periods, settings.usualLength]);
 
   const phaseBands = useMemo(() => {
-    const ov = len - 14;
+    const lut = lutealOf(settings);
+    const ov = len - lut;
     const defs: { phase: Phase; from: number; to: number }[] = [
       { phase: "Menstrual", from: 1, to: Math.min(5, len) },
       { phase: "Follicular", from: 6, to: Math.max(6, ov - 2) },
-      { phase: "Ovulatory", from: ov - 1, to: ov + 1 },
-      { phase: "Early luteal", from: ov + 2, to: len - 5 },
+      { phase: "Ovulatory", from: ov - 1, to: ov },
+      { phase: "Early luteal", from: ov + 1, to: len - 5 },
       { phase: "Late luteal", from: len - 4, to: len },
     ];
     return defs.filter((d) => d.to >= d.from);
-  }, [len]);
+  }, [len, settings]);
 
   const phaseAvgFor = (p: Phase) => phaseAvgs.find((x) => x.phase === p)?.avg;
-
-  const last42 = useMemo(
-    () => [...entries].sort((a, b) => a.date.localeCompare(b.date)).slice(-42),
-    [entries],
-  );
 
   const drinksRows = useMemo(() => {
     const buckets: { label: string; min: number; max: number }[] = [
@@ -257,21 +198,26 @@ export function PatternsTab({
     }));
   }, [rated]);
 
-  const ask = async () => {
-    setAiBusy(true);
+  const copyForClaude = async () => {
+    const age = ageFrom(settings.dob);
+    const lens = cycleLengths(sortedPeriods(periods));
+    const ageLine = age === null ? "Age: not set" : `Age: ${age}`;
+    const cycleLine = lens.length
+      ? `Cycle lengths: ${lens.join(", ")}`
+      : "Cycle lengths: none logged yet";
+    const legend =
+      "day_rating = did the important work get done (1-5). felt_rating = how she felt (1-5). sex_day_before, irl_day_before and cold_plunge_day_before describe the day before the check-in.";
+    const csv = toCSV(entries, periods);
     try {
-      await askAI(entries, periods, settings);
-    } finally {
-      setAiBusy(false);
+      await navigator.clipboard.writeText(`${legend}\n${ageLine}\n${cycleLine}\n${csv}`);
+      setCopied(true);
+    } catch {
+      setCopied(false);
     }
   };
 
   if (rated.length < 5) {
-    return (
-      <p className="rounded-lg border border-neutral-200 bg-white p-4 text-sm">
-        Rate {5 - rated.length} more days and patterns appear.
-      </p>
-    );
+    return <p className="dm-card">Rate {5 - rated.length} more days and patterns appear.</p>;
   }
 
   const maxRatingAvg = 5;
@@ -279,23 +225,27 @@ export function PatternsTab({
 
   return (
     <div className="space-y-4">
+      {lowMoodPattern(entries, periods) && (
+        <div className="dm-card" style={{ borderLeft: "6px solid #A884B4" }}>
+          <p className="dm-label">A pattern worth noticing</p>
+          <h2 className="dm-head text-2xl font-bold">
+            Low mood has gathered around your period two cycles running.
+          </h2>
+          <p>
+            That's common for women with ADHD, and it's treatable. It's worth showing a clinician;
+            your History and the mood chart below are exactly the daily record they'd want to see.
+          </p>
+        </div>
+      )}
       {rated.length >= 10 && (
-        <div className="rounded-lg border border-neutral-200 bg-white p-4">
-          <button
-            type="button"
-            onClick={ask}
-            disabled={aiBusy}
-            className="rounded-md bg-black px-4 py-2 text-sm font-medium text-white disabled:opacity-40"
-          >
-            {aiBusy ? "Thinking…" : "Ask AI what leads to my best days"}
+        <div className="dm-card">
+          <button type="button" onClick={copyForClaude} className="dm-btn">
+            Copy my data for Claude
           </button>
-          {store.settings().aiAnswer && (
-            <div className="mt-3">
-              <p className="text-xs text-neutral-500">Answer from {store.settings().aiDate}</p>
-              <p className="mt-1 whitespace-pre-wrap text-sm text-neutral-700">
-                {store.settings().aiAnswer}
-              </p>
-            </div>
+          {copied && (
+            <p className="mt-2">
+              Copied. Paste it into Claude and ask what leads to your best days.
+            </p>
           )}
         </div>
       )}
@@ -306,18 +256,18 @@ export function PatternsTab({
         expl="What tends to come before your easier writing days."
       >
         {!writingFlow ? (
-          <p className="text-sm text-neutral-700">
+          <p className="">
             After {5 - withWriting.length} more days with writing time logged, this shows what tends
             to come before your easier writing days.
           </p>
         ) : writingFlow.length === 0 ? (
-          <p className="text-sm text-neutral-700">
+          <p className="">
             Nothing stands out yet across {withWriting.length} days, which is useful too: your
             writing isn't hostage to any one thing. Check back in a week or two.
           </p>
         ) : (
           <>
-            <ul className="space-y-2 text-sm text-neutral-700">
+            <ul className="space-y-2">
               {writingFlow.map((c) => (
                 <li key={c.label}>
                   {c.sentence}, your writing time averages about {Math.round(c.w)} minutes, compared
@@ -325,17 +275,20 @@ export function PatternsTab({
                 </li>
               ))}
             </ul>
-            <p className="mt-2 text-xs italic text-neutral-500">
+            <p className="dm-note mt-2">
               These are levers, not report cards. Pick one to lean on this week.
             </p>
           </>
         )}
       </Card>
 
+      {/* How you felt */}
+      <FeltCard entries={entries} />
+
       {/* Rating comparisons */}
       <Card
-        title="What makes a good day"
-        expl="Average day rating for each pair, biggest difference first."
+        title="What makes a day the important work gets done"
+        expl="Average rating of whether the important work got done, for each pair, biggest difference first."
       >
         <div className="space-y-2">
           {comparisons.map((c) => {
@@ -347,14 +300,14 @@ export function PatternsTab({
                   label={c.label}
                   value={ay}
                   max={maxRatingAvg}
-                  color="#2a78d6"
+                  color={BLUE}
                   note={`${ay.toFixed(1)} · ${c.yes.length}d`}
                 />
                 <Bar
                   label="Otherwise"
                   value={an}
                   max={maxRatingAvg}
-                  color="#c9c9c9"
+                  color="#D8D2C7"
                   note={`${an.toFixed(1)} · ${c.no.length}d`}
                 />
               </div>
@@ -375,7 +328,7 @@ export function PatternsTab({
               label={p.phase}
               value={p.avg}
               max={maxRatingAvg}
-              color="#2a78d6"
+              color={BLUE}
               note={`${p.avg.toFixed(1)} · ${p.n}d`}
             />
           ))}
@@ -384,7 +337,7 @@ export function PatternsTab({
 
       {recipe && (
         <Card title="Great day recipe" expl={`Across ${recipe.n} days rated Great.`}>
-          <p className="text-sm text-neutral-700">
+          <p className="">
             About {recipe.sleep.toFixed(1)} hours of sleep, sleep quality{" "}
             {recipe.quality.toFixed(1)}/5, {recipe.drinks.toFixed(1)} drinks on average
             {recipe.phase ? `, most often in the ${recipe.phase.toLowerCase()} phase` : ""}.
@@ -420,145 +373,35 @@ export function PatternsTab({
         title="Where good and rough days fall in your cycle"
         expl="Each dot is a rated day, placed by cycle day. Dashed line = that phase's average. M menstrual · F follicular · O ovulatory · EL early luteal · LL late luteal."
       >
-        <svg
-          viewBox={`0 0 320 140`}
-          className="w-full"
-          role="img"
-          aria-label="Ratings by cycle day"
-        >
-          {phaseBands.map((b) => {
-            const x = ((b.from - 1) / len) * 300 + 10;
-            const w = ((b.to - b.from + 1) / len) * 300;
-            return (
-              <g key={b.phase}>
-                <rect x={x} y={10} width={w} height={110} fill={PHASE_TINT[b.phase]} />
-                <text x={x + w / 2} y={22} textAnchor="middle" fontSize="11" fill="#555">
-                  {PHASE_ABBR[b.phase]}
-                </text>
-                {phaseAvgFor(b.phase) !== undefined && (
-                  <line
-                    x1={x}
-                    x2={x + w}
-                    y1={120 - ((phaseAvgFor(b.phase)! - 1) / 4) * 100}
-                    y2={120 - ((phaseAvgFor(b.phase)! - 1) / 4) * 100}
-                    stroke="#333"
-                    strokeDasharray="4 3"
-                  />
-                )}
-              </g>
-            );
-          })}
-          {rated
-            .filter((e) => e.cycleDay && e.cycleDay <= len)
-            .map((e) => (
-              <circle
-                key={e.date}
-                cx={((e.cycleDay! - 0.5) / len) * 300 + 10}
-                cy={120 - ((e.rating! - 1) / 4) * 100}
-                r={3.5}
-                fill="#2a78d6"
-                stroke="#fff"
-              >
-                <title>{`${prettyDate(e.date)}: ${RATING_WORDS[e.rating!]} (cycle day ${e.cycleDay})`}</title>
-              </circle>
-            ))}
-          <text x={10} y={136} fontSize="11" fill="#777">
-            Day 1
-          </text>
-          <text x={310} y={136} fontSize="11" textAnchor="end" fill="#777">
-            {len}
-          </text>
-        </svg>
+        <CycleMap
+          entries={ratedWithBackfill}
+          len={len}
+          bands={phaseBands}
+          field="rating"
+          labels={RATING_WORDS}
+          ariaLabel="Ratings by cycle day"
+        />
       </Card>
 
-      {/* 3) Last six weeks */}
-      <Card
-        title="The last six weeks, lined up"
-        expl="Read down a column: the night before, your writing, and how the day went. Tap or hover a day for details."
-      >
-        <svg viewBox="0 0 360 190" className="w-full" role="img" aria-label="Last six weeks">
-          {last42.map((e, i) => {
-            const x = (i / Math.max(41, last42.length - 1)) * 340 + 10;
-            const w = Math.max(3, 340 / Math.max(42, last42.length) - 1);
-            return (
-              <g key={e.date}>
-                <title>{`${prettyDate(e.date)} · ${e.mode ?? "–"} · sleep ${e.sleepHours}h · ${e.drinks === 6 ? "6+" : e.drinks} drinks · ${e.rating ? RATING_WORDS[e.rating] : "not rated"}`}</title>
-                <rect
-                  x={x}
-                  y={10}
-                  width={w}
-                  height={8}
-                  fill={e.phase ? PHASE_TINT[e.phase] : "#eee"}
-                >
-                  <title>{`${prettyDate(e.date)} · ${e.phase ?? "no phase"}`}</title>
-                </rect>
-                {e.rating && (
-                  <circle cx={x + w / 2} cy={38 - ((e.rating - 1) / 4) * 20} r={2.5} fill="#222">
-                    <title>{`${prettyDate(e.date)} · ${RATING_WORDS[e.rating]}`}</title>
-                  </circle>
-                )}
-                {e.writing !== undefined &&
-                  e.writing !== null &&
-                  (e.writing > 0 ? (
-                    <rect
-                      x={x}
-                      y={70 - (e.writing / 100) * 25}
-                      width={w}
-                      height={(e.writing / 100) * 25}
-                      fill="#6250d6"
-                    >
-                      <title>{`${prettyDate(e.date)} · ${e.writing} min writing`}</title>
-                    </rect>
-                  ) : (
-                    <circle cx={x + w / 2} cy={68} r={2.5} fill="none" stroke="#6250d6">
-                      <title>{`${prettyDate(e.date)} · rest day`}</title>
-                    </circle>
-                  ))}
-                <rect
-                  x={x}
-                  y={95 - (e.sleepHours / 10) * 22}
-                  width={w}
-                  height={(e.sleepHours / 10) * 22}
-                  fill="#2a78d6"
-                >
-                  <title>{`${prettyDate(e.date)} · ${e.sleepHours}h sleep`}</title>
-                </rect>
-                <rect
-                  x={x}
-                  y={130 - (Math.min(e.drinks, 6) / 6) * 22}
-                  width={w}
-                  height={(Math.min(e.drinks, 6) / 6) * 22}
-                  fill="#eb6834"
-                >
-                  <title>{`${prettyDate(e.date)} · ${e.drinks === 6 ? "6+" : e.drinks} drinks`}</title>
-                </rect>
-                {e.moved && (
-                  <circle cx={x + w / 2} cy={150} r={2.5} fill="#222">
-                    <title>{`${prettyDate(e.date)} · moved`}</title>
-                  </circle>
-                )}
-              </g>
-            );
-          })}
-          <line
-            x1={10}
-            x2={350}
-            y1={95 - (8 / 10) * 22}
-            y2={95 - (8 / 10) * 22}
-            stroke="#999"
-            strokeDasharray="3 3"
+      {/* 2b) Mood cycle scatter */}
+      {entries.filter((e) => e.mood && e.cycleDay).length >= 5 && (
+        <Card
+          title="Mood across your cycle"
+          expl="Each dot is your morning mood, placed by cycle day. Dashed line = that phase's average. Two cycles of this is exactly the record a clinician would want to see."
+        >
+          <CycleMap
+            entries={entries}
+            len={len}
+            bands={phaseBands}
+            field="mood"
+            labels={MOOD_LABELS}
+            ariaLabel="Mood by cycle day"
           />
-          <text x={10} y={168} fontSize="11" fill="#777">
-            WRITING TIME · ○ = REST DAY
-          </text>
-          <text x={10} y={184} fontSize="11" fill="#777">
-            {last42.length ? prettyDate(last42[0]!.date) : ""}
-          </text>
-          <text x={350} y={184} fontSize="11" textAnchor="end" fill="#777">
-            {last42.length ? prettyDate(last42[last42.length - 1]!.date) : ""}
-          </text>
-        </svg>
-      </Card>
+        </Card>
+      )}
+
+      {/* 3) Last six weeks */}
+      <SixWeeks entries={entries} />
 
       {/* 4) Drinks */}
       <Card
@@ -572,7 +415,7 @@ export function PatternsTab({
               label={r.label}
               value={r.avg}
               max={5}
-              color="#eb6834"
+              color={DUSK}
               note={r.n ? `${r.avg.toFixed(1)} · ${r.n}d` : "no days yet"}
             />
           ))}

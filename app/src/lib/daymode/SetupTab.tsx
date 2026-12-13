@@ -23,14 +23,16 @@ function Field({
 }) {
   return (
     <div className="mb-3">
-      <label className="mb-1 block text-sm font-medium">{label}</label>
+      <label className="dm-label mb-1 block">{label}</label>
       {children}
-      {note && <p className="mt-1 text-xs text-neutral-500">{note}</p>}
+      {note && <p className="dm-note mt-1">{note}</p>}
     </div>
   );
 }
 
-const inputCls = "w-full rounded border border-neutral-300 px-3 py-2 text-sm";
+const inputCls = "w-full rounded-lg border bg-white px-3 py-2 text-sm";
+const btnOutline = "dm-btn outline text-sm";
+const btnQuiet = "dm-quiet";
 
 export function SetupTab({
   settings,
@@ -68,9 +70,18 @@ export function SetupTab({
   };
 
   return (
-    <div className="space-y-4">
-      <div className="rounded-lg border border-neutral-200 bg-white p-4">
-        <h3 className="mb-2 font-semibold">About you</h3>
+    <div className="space-y-6">
+      <div className="dm-card">
+        <h2 className="dm-head text-2xl font-bold">About you</h2>
+        <Field label="What should I call you?">
+          <input
+            type="text"
+            className={inputCls}
+            placeholder="Suz"
+            value={settings.name ?? ""}
+            onChange={(e) => setSettings({ ...settings, name: e.target.value })}
+          />
+        </Field>
         <Field label="Date of birth">
           <input
             type="date"
@@ -80,22 +91,22 @@ export function SetupTab({
           />
         </Field>
         {age !== null && (
-          <p className="text-xs text-neutral-500">
+          <p className="dm-note">
             You're {age}. Your age turns on life-stage notes at the top (from 40). The period log
             below does the real adjusting, by noticing when your cycles change.
           </p>
         )}
       </div>
 
-      <div className="rounded-lg border border-neutral-200 bg-white p-4">
-        <h3 className="mb-2 font-semibold">Cycle</h3>
-        <label className="mb-3 flex items-center gap-2 text-sm">
+      <div className="dm-card">
+        <h2 className="dm-head text-2xl font-bold">Cycle</h2>
+        <label className="mb-3 flex items-center gap-2">
           <input
             type="checkbox"
             checked={settings.cycleOn}
             onChange={(e) => setSettings({ ...settings, cycleOn: e.target.checked })}
           />
-          Include my cycle
+          <span>Include my cycle</span>
         </label>
         <Field
           label="Add a period start date"
@@ -108,21 +119,17 @@ export function SetupTab({
               value={newPeriod}
               onChange={(e) => setNewPeriod(e.target.value)}
             />
-            <button
-              type="button"
-              onClick={addPeriod}
-              className="rounded bg-black px-4 py-2 text-sm font-medium text-white"
-            >
+            <button type="button" onClick={addPeriod} className="dm-btn">
               Add
             </button>
           </div>
         </Field>
         {periods.length > 0 && (
-          <table className="mb-3 w-full text-sm">
+          <table className="dm-table mb-3">
             <thead>
-              <tr className="text-left text-xs uppercase text-neutral-500">
-                <th className="py-1">Start</th>
-                <th>Cycle length before</th>
+              <tr>
+                <th>Started</th>
+                <th>Cycle before it</th>
                 <th></th>
               </tr>
             </thead>
@@ -133,17 +140,18 @@ export function SetupTab({
                 .map((p, i, arr) => {
                   const prev = arr[i + 1];
                   const lenBefore = prev
-                    ? Math.round((+new Date(p) - +new Date(prev)) / 86400000)
+                    ? Math.round((+new Date(p + "T12:00") - +new Date(prev + "T12:00")) / 86400000)
                     : null;
                   return (
-                    <tr key={p} className="border-t border-neutral-100">
-                      <td className="py-1.5">{p}</td>
-                      <td>{lenBefore ? `${lenBefore} days` : "–"}</td>
+                    <tr key={p}>
+                      <td>{p}</td>
+                      <td>{lenBefore != null ? `${lenBefore} days` : "–"}</td>
                       <td className="text-right">
                         <button
                           type="button"
-                          className="text-xs text-neutral-500 underline"
+                          className={btnQuiet}
                           onClick={() => setPeriods(periods.filter((x) => x !== p))}
+                          aria-label={`Remove ${p}`}
                         >
                           × Remove
                         </button>
@@ -166,15 +174,30 @@ export function SetupTab({
             }
           />
         </Field>
-        <p className="text-xs text-neutral-500">
+        <p className="dm-note">
           {fromLog
             ? `Now using ${len} days, the average of your last cycles. This number is only a fallback.`
             : "Used until you've logged three period starts; then the app uses your real recent average and keeps updating it."}
         </p>
+        <Field
+          label="Luteal length (days from ovulation to your next period)"
+          note="13 is the real-world average. If your premenstrual dip keeps arriving earlier than the app expects, try 12; later, try 14."
+        >
+          <input
+            type="number"
+            min={10}
+            max={16}
+            className={inputCls}
+            value={settings.lutealLength || 13}
+            onChange={(e) =>
+              setSettings({ ...settings, lutealLength: Number(e.target.value) || 13 })
+            }
+          />
+        </Field>
       </div>
 
-      <div className="rounded-lg border border-neutral-200 bg-white p-4">
-        <h3 className="mb-2 font-semibold">Notion</h3>
+      <div className="dm-card">
+        <h2 className="dm-head text-2xl font-bold">Notion</h2>
         {(["Peak", "Steady", "Wind-down", "Restore"] as Mode[]).map((m) => (
           <Field key={m} label={`${m} view URL`}>
             <input
@@ -190,8 +213,8 @@ export function SetupTab({
         ))}
       </div>
 
-      <div className="rounded-lg border border-neutral-200 bg-white p-4">
-        <h3 className="mb-2 font-semibold">Daily reminder</h3>
+      <div className="dm-card">
+        <h2 className="dm-head text-2xl font-bold">Daily reminder</h2>
         <Field label="Check-in time">
           <input
             type="time"
@@ -205,31 +228,30 @@ export function SetupTab({
             href={googleCalendarUrl(settings.reminderTime, appUrl)}
             target="_blank"
             rel="noreferrer"
-            className="rounded border border-neutral-300 px-3 py-2 text-sm hover:bg-neutral-100"
+            className={btnOutline}
           >
             Add to Google Calendar
           </a>
           <button
             type="button"
             onClick={() => downloadICS(settings.reminderTime, appUrl)}
-            className="rounded border border-neutral-300 px-3 py-2 text-sm hover:bg-neutral-100"
+            className={btnOutline}
           >
             Download for Apple Calendar
           </button>
         </div>
       </div>
 
-      <div className="rounded-lg border border-neutral-200 bg-white p-4">
-        <h3 className="mb-2 font-semibold">My data</h3>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={downloadCSV}
-            className="rounded border border-neutral-300 px-3 py-2 text-sm hover:bg-neutral-100"
-          >
+      <div className="dm-card">
+        <h2 className="dm-head text-2xl font-bold">Your data</h2>
+        <p className="dm-note">
+          Saved only in this browser on this device. Download a backup now and then.
+        </p>
+        <div className="flex flex-wrap gap-2 mt-3">
+          <button type="button" onClick={downloadCSV} className={btnOutline}>
             Download history (CSV)
           </button>
-          <label className="cursor-pointer rounded border border-neutral-300 px-3 py-2 text-sm hover:bg-neutral-100">
+          <label className={`${btnOutline} cursor-pointer`}>
             Import CSV
             <input
               type="file"
@@ -247,7 +269,7 @@ export function SetupTab({
               loadSample();
               window.location.reload();
             }}
-            className="rounded border border-neutral-300 px-3 py-2 text-sm hover:bg-neutral-100"
+            className={btnOutline}
           >
             Load 6 weeks of sample data
           </button>
@@ -257,7 +279,7 @@ export function SetupTab({
               clearSample();
               window.location.reload();
             }}
-            className="rounded border border-neutral-300 px-3 py-2 text-sm hover:bg-neutral-100"
+            className={btnOutline}
           >
             Clear sample data
           </button>
@@ -269,14 +291,15 @@ export function SetupTab({
                   deleteAll();
                   window.location.reload();
                 }}
-                className="rounded bg-red-700 px-3 py-2 text-sm text-white"
+                className="dm-btn"
+                style={{ background: "var(--red)" }}
               >
                 Really delete everything
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmDelete(false)}
-                className="text-sm underline"
+                className="underline text-sm"
               >
                 Cancel
               </button>
@@ -285,14 +308,15 @@ export function SetupTab({
             <button
               type="button"
               onClick={() => setConfirmDelete(true)}
-              className="rounded border border-red-300 px-3 py-2 text-sm text-red-700 hover:bg-red-50"
+              className={btnOutline}
+              style={{ color: "var(--red)", borderColor: "var(--red)" }}
             >
               Delete all data
             </button>
           )}
         </div>
-        {importMsg && <p className="mt-2 text-xs text-neutral-600">{importMsg}</p>}
-        <p className="mt-2 text-xs text-neutral-500">
+        {importMsg && <p className="dm-note mt-2">{importMsg}</p>}
+        <p className="dm-note mt-2">
           Your data stays in this browser on this device. Download the CSV now and then — clearing
           browser data wipes it.
         </p>

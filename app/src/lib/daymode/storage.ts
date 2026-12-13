@@ -52,17 +52,24 @@ export function getEntry(date: string): Entry | undefined {
 // ---------- CSV ----------
 const CSV_COLS = [
   "date",
+  "mode",
+  "score",
   "sleep_hours",
   "sleep_quality",
   "drinks",
   "energy",
+  "mood",
   "moved_day_before",
-  "writing_minutes",
   "cycle_day",
   "phase",
-  "score",
-  "mode",
-  "rating",
+  "day_rating",
+  "writing_minutes",
+  "backfilled",
+  "forgotten",
+  "felt_rating",
+  "sex_day_before",
+  "irl_day_before",
+  "cold_plunge_day_before",
 ];
 
 function csvCell(v: unknown): string {
@@ -74,23 +81,35 @@ export function toCSV(entries: Entry[], periods: string[]): string {
   const rows = entries.map((e) =>
     [
       e.date,
-      e.sleepHours,
-      e.sleepQuality,
-      e.drinks,
-      e.energy,
-      e.moved === undefined ? "" : e.moved ? "yes" : "no",
-      e.writing === undefined ? "" : e.writing === null ? "skipped" : e.writing,
+      e.backfilled ? "logged later" : (e.mode ?? ""),
+      e.score ?? "",
+      e.backfilled ? "" : e.sleepHours,
+      e.backfilled ? "" : e.sleepQuality,
+      e.backfilled ? "" : e.drinks,
+      e.backfilled ? "" : e.energy,
+      e.backfilled ? "" : (e.mood ?? ""),
+      e.backfilled ? "" : e.moved === undefined ? "" : e.moved ? "yes" : "no",
       e.cycleDay ?? "",
       e.phase ?? "",
-      e.score ?? "",
-      e.mode ?? "",
       e.rating ?? "",
+      e.writing === undefined ? "" : e.writing === null ? "skipped" : e.writing,
+      e.backfilled ? "yes" : "",
+      e.forgotten ? "yes" : "",
+      e.backfilled ? "" : (e.felt ?? ""),
+      e.sex === true ? "yes" : e.sex === false ? "no" : "",
+      e.irl === true ? "yes" : e.irl === false ? "no" : "",
+      e.plunge === true ? "yes" : e.plunge === false ? "no" : "",
     ]
       .map(csvCell)
       .join(","),
   );
   const periodRows = periods.map((p) => csvCell(p));
   return [CSV_COLS.join(","), ...rows, "", "period_starts", "date", ...periodRows].join("\n");
+}
+
+// yes / no / blank — blank means the question wasn't asked that day.
+function yesNoCell(v: string | undefined): boolean | undefined {
+  return v === "yes" ? true : v === "no" ? false : undefined;
 }
 
 export function parseCSV(text: string): { entries: Entry[]; periods: string[] } {
@@ -118,14 +137,17 @@ export function parseCSV(text: string): { entries: Entry[]; periods: string[] } 
         return v === undefined || v === "" ? undefined : Number(v);
       };
       const wRaw = get("writing_minutes");
+      const backfilled = get("backfilled") === "yes";
       entries.push({
         date: first,
-        sleepHours: num("sleep_hours") ?? 0,
-        sleepQuality: num("sleep_quality") ?? 3,
-        drinks: num("drinks") ?? 0,
-        energy: num("energy") ?? 3,
-        moved:
-          get("moved_day_before") === "yes"
+        sleepHours: backfilled ? 0 : (num("sleep_hours") ?? 0),
+        sleepQuality: backfilled ? 0 : (num("sleep_quality") ?? 3),
+        drinks: backfilled ? 0 : (num("drinks") ?? 0),
+        energy: backfilled ? 0 : (num("energy") ?? 3),
+        mood: backfilled ? undefined : num("mood"),
+        moved: backfilled
+          ? undefined
+          : get("moved_day_before") === "yes"
             ? true
             : get("moved_day_before") === "no"
               ? false
@@ -134,9 +156,15 @@ export function parseCSV(text: string): { entries: Entry[]; periods: string[] } 
           wRaw === "skipped" ? null : wRaw === undefined || wRaw === "" ? undefined : Number(wRaw),
         cycleDay: num("cycle_day") ?? null,
         phase: (get("phase") || null) as Entry["phase"],
-        score: num("score"),
-        mode: (get("mode") || null) as Entry["mode"],
-        rating: num("rating") ?? null,
+        score: backfilled ? undefined : num("score"),
+        mode: backfilled ? null : ((get("mode") || null) as Entry["mode"]),
+        rating: num("day_rating") ?? num("rating") ?? null,
+        backfilled,
+        forgotten: get("forgotten") === "yes",
+        felt: backfilled ? undefined : num("felt_rating"),
+        sex: yesNoCell(get("sex_day_before")),
+        irl: yesNoCell(get("irl_day_before")),
+        plunge: yesNoCell(get("cold_plunge_day_before")),
       });
     } else {
       if (first === "date") continue;
@@ -160,8 +188,7 @@ export function clearSample(): void {
 export function deleteAll(): void {
   store.saveEntries([]);
   store.savePeriods([]);
-  const { aiAnswer: _a, aiDate: _d, ...rest } = store.settings();
-  store.saveSettings(rest);
+  store.saveSettings({ ...DEFAULT_SETTINGS });
 }
 
 export function downloadCSV(): void {
