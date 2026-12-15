@@ -578,7 +578,15 @@ function FurtherAhead({s, entries}){
 const fmtD = d => d.toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"});
 const fmtRun = ([a,b]) => a===b ? fmtD(a.d) : `${fmtD(a.d)} – ${fmtD(b.d)}`;
 function LookAhead({s, entries}){
-  const f = forecast(s, entries); if(!f) return null;
+  const f = forecast(s, entries);
+  if(!f){
+    if(!s.trackCycle) return null;
+    const st = cycleStats(s, today());
+    const why = !st.last ? "Add the first day of your last period in Setup (Cycle → Add a period start date), and the two-week forecast and \"Look further ahead\" will appear here."
+      : st.yearWithout ? "It's been 12 months or more since your last logged period, so there's no cycle to forecast."
+      : "Your period is later than your usual cycle, so the forecast is paused. Tap \"Period started\" when it comes and it will return.";
+    return <div className="card"><div className="label">The next two weeks</div><div className="note">{why}</div></div>;
+  }
   const ABBR = {"Menstrual":"M","Follicular":"F","Ovulatory":"O","Early luteal":"EL","Late luteal":"LL"};
   return <div className="card">
     <div className="label">The next two weeks</div>
