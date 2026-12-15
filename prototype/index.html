@@ -457,31 +457,123 @@ function sampleData(){
 }
 
 /* ---------- two-week look-ahead (cycle-based; your own ratings take over once there's enough) ---------- */
-function forecast(s, entries){
+// How much a predicted period date can drift per cycle: the spread of your own logged cycle lengths
+// (3+ cycles), otherwise 2.5 days. Error grows with the square root of cycles ahead, so far-off days get fuzzier.
+function cycleSpread(st){
+  const L = st.lengths.filter(l => l >= 15 && l <= 90).slice(-6);
+  let sd = 2.5;
+  if(L.length >= 3){ const m = avg(L); sd = Math.max(1.5, Math.sqrt(L.reduce((t,x)=>t+(x-m)**2,0)/(L.length-1))); }
+  return st.varying ? Math.max(sd, 4) : sd;
+}
+// Predicts nDays from today. tone: strong / steady / lighter, or "uncertain" when the likely drift could flip it.
+function forecastDays(s, entries, nDays){
   if(!s.trackCycle) return null;
   const st = cycleStats(s, today());
-  if(!st.last || st.yearWithout) return null;
-  const len = Math.max(21, Math.min(45, cycleLen(s, st)));
+  if(!st.last || st.yearWithout || st.since >= cycleLen(s, st) + 7) return null;
+  const len = Math.max(21, Math.min(45, cycleLen(s, st))), lut = lutealOf(s), sigma = cycleSpread(st);
   const own = {}; ["Menstrual","Follicular","Ovulatory","Early luteal","Late luteal"].forEach(p => {
     const v = entries.filter(e=>e.rating && e.phase===p).map(e=>e.rating); if(v.length >= 3) own[p] = avg(v); });
   const usingOwn = Object.keys(own).length >= 3;
+  const toneFor = day => { const ph = phaseFor(day, len, lut);
+    if(usingOwn && own[ph] != null) return own[ph] >= 3.8 ? "strong" : own[ph] <= 2.8 ? "lighter" : "steady";
+    const a = cycleAdj(day, len, lut); return a > 0 ? "strong" : a < 0 ? "lighter" : "steady"; };
   const days = [];
-  for(let k=0; k<14; k++){
-    const d = new Date(); d.setDate(d.getDate()+k);
-    const since = st.since + k;
-    let phase=null, day=null;
-    if(st.since < len + 7){   // predict ahead (into the next cycle too) unless this period is already overdue
-      day = (since % len) + 1; phase = phaseFor(day, len, lutealOf(s));
-    }
-    let tone = "steady";
-    if(phase){
-      if(usingOwn && own[phase] != null) tone = own[phase] >= 3.8 ? "strong" : own[phase] <= 2.8 ? "lighter" : "steady";
-      else { const a = cycleAdj(day, len, lutealOf(s)); tone = a > 0 ? "strong" : a < 0 ? "lighter" : "steady"; }
-    }
-    days.push({ date:iso(d), d, day, phase, tone, periodStart: k>0 && day===1 });
+  for(let k=0; k<nDays; k++){
+    const d = new Date(); d.setHours(12,0,0,0); d.setDate(d.getDate()+k);
+    const since = st.since + k, day = (since % len) + 1, n = Math.floor(since / len);
+    const err = Math.round(sigma * Math.sqrt(n));
+    const tones = new Set(); for(let o=-err; o<=err; o++) tones.add(toneFor((((since+o) % len) + len) % len + 1));
+    days.push({ date:iso(d), d, k, day, phase: phaseFor(day, len, lut), tone: tones.size === 1 ? [...tones][0] : "uncertain",
+      likely: toneFor(day), periodStart: k>0 && day===1, err });
   }
+  return { days, usingOwn, sigma, rough: st.varying || st.longGap };
+}
+function forecast(s, entries){
+  const f = forecastDays(s, entries, 14); if(!f) return null;
+  const days = f.days.map(x => ({...x, tone: x.likely}));   // two weeks out, show the best guess
   const runs = tone => { const out=[]; let cur=null; days.forEach(x => { if(x.tone===tone){ if(!cur){cur=[x,x]; out.push(cur);} else cur[1]=x; } else cur=null; }); return out.filter(r=>r[0]!==r[1] || tone==="strong"); };
-  return { days, usingOwn, rough: st.varying || st.longGap, strong: runs("strong"), lighter: runs("lighter"), nextPeriod: days.find(x=>x.periodStart) };
+  return { days, usingOwn: f.usingOwn, rough: f.rough, strong: runs("strong"), lighter: runs("lighter"), nextPeriod: days.find(x=>x.periodStart) };
+}
+
+/* ---------- looking further ahead: a 6-month calendar and a date-range check ---------- */
+const TONE_STYLE = {
+  strong:   { background:"#F7EDD8", border:"2px solid #C79232" },
+  steady:   { background:"#fff", border:"1px solid var(--line)" },
+  lighter:  { background:"#E3E7F4", border:"1px solid #C9D0E6" },
+  uncertain:{ background:"repeating-linear-gradient(135deg,#F4F2EE 0 4px,#E6E2DA 4px 6px)", border:"1px dashed #CFC8BC" },
+};
+const HATCH = "repeating-linear-gradient(135deg, transparent 0 4px, rgba(28,28,28,.09) 4px 6px)";
+const cellStyle = x => x.tone !== "uncertain" ? TONE_STYLE[x.tone]
+  : { background: `${HATCH}, ${TONE_STYLE[x.likely].background}`, border: "1px dashed #BDB5A8" };   // best guess underneath the hatching
+const TONE_WORD = { strong:"likely strong", steady:"likely steady", lighter:"likely lighter", uncertain:"too uncertain to call" };
+function rangeSummary(days, from, to){
+  const r = days.filter(x => x.date >= from && x.date <= to); if(!r.length) return null;
+  const c = {strong:0, steady:0, lighter:0, uncertain:0}; r.forEach(x => c[x.tone]++);
+  const g = {strong:0, steady:0, lighter:0}; r.forEach(x => g[x.likely]++);
+  const n = r.length, pct = k => c[k]/n;
+  let verdict;
+  const lean = g.strong/n >= .4 && g.lighter/n <= .25 ? "Best guess, it leans good for deep writing" : g.lighter/n >= .4 ? "Best guess, it leans lighter" : "Best guess, it's a mix";
+  if(pct("uncertain") >= .5) verdict = `${lean}, but it's too far out to rely on. Check again 6 to 8 weeks before; the forecast sharpens with every period you log.`;
+  else if(pct("strong") >= .4 && pct("lighter") <= .25) verdict = "This looks like a good stretch for deep writing. Put your most ambitious pages in the strong days.";
+  else if(pct("lighter") >= .4) verdict = "More lighter days than usual are predicted. Still worth going if it calls you: plan it around reading, gathering and gentle drafting, and save the hard pages for the strong days in it.";
+  else verdict = "A mix, like most stretches. Front-load the hardest writing into the strong days and keep the lighter ones roomy.";
+  const strongRuns = []; let cur=null; r.forEach(x => { if(x.likely==="strong"){ if(!cur){cur=[x,x]; strongRuns.push(cur);} else cur[1]=x; } else cur=null; });
+  return { n, c, g, verdict, strongRuns, period: r.filter(x=>x.periodStart) };
+}
+function FurtherAhead({s, entries}){
+  const [open, setOpen] = useState(false);
+  const [from, setFrom] = useState(""), [to, setTo] = useState("");
+  const f = open ? forecastDays(s, entries, 400) : null;
+  if(!open) return <button className="btn outline" style={{marginTop:14}} onClick={()=>setOpen(true)}>Look further ahead</button>;
+  if(!f) return null;
+  const months = []; const start = new Date(); start.setDate(1); start.setHours(12,0,0,0);
+  for(let m=0; m<6; m++){ const d = new Date(start); d.setMonth(start.getMonth()+m); months.push(d); }
+  const byDate = Object.fromEntries(f.days.map(x => [x.date, x]));
+  const sum = from && to && from <= to ? rangeSummary(f.days, from, to) : null;
+  return <div style={{marginTop:18,borderTop:"1px solid var(--line)",paddingTop:16}}>
+    <div className="label">The next six months</div>
+    <div className="note" style={{marginBottom:10}}>A rough guide from your cycle and your own ratings. The further out, the fuzzier: hatched days show the best guess, but a few days' drift in your cycle could change them.</div>
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(205px,1fr))",gap:18}}>
+      {months.map(m => { const y = m.getFullYear(), mo = m.getMonth(), dim = new Date(y, mo+1, 0).getDate(), lead = (new Date(y, mo, 1).getDay() + 6) % 7;
+        return <div key={y+"-"+mo}>
+          <div style={{font:"600 1rem var(--head)",marginBottom:4}}>{m.toLocaleDateString("en-US",{month:"long",year:"numeric"})}</div>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:2,fontSize:".72rem",textAlign:"center"}}>
+            {["M","T","W","T","F","S","S"].map((w,i) => <div key={i} style={{fontFamily:"var(--lab)",color:INK2}}>{w}</div>)}
+            {Array.from({length:lead}).map((_,i) => <div key={"b"+i}></div>)}
+            {Array.from({length:dim}).map((_,i) => { const ds = iso(new Date(y, mo, i+1, 12)); const x = byDate[ds];
+              return <div key={ds} title={x ? `${fmtD(x.d)}: ${TONE_WORD[x.tone]}${x.tone==="uncertain" ? ` (best guess: ${x.likely})` : ""} · cycle day ${x.day}` : ""}
+                style={{...(x ? cellStyle(x) : {color:"#C8C2B8"}), padding:"3px 0", lineHeight:1.15}}>
+                {i+1}{x && x.periodStart ? <div style={{fontSize:".55rem",color:"var(--red)"}}>●</div> : null}</div>; })}
+          </div>
+        </div>; })}
+    </div>
+    <div className="row" style={{marginTop:12,gap:14,fontSize:".85rem",alignItems:"center"}}>
+      {["strong","steady","lighter"].map(t => <span key={t} style={{display:"inline-flex",alignItems:"center",gap:6}}>
+        <span style={{...TONE_STYLE[t],display:"inline-block",width:16,height:16}}></span>{TONE_WORD[t]}</span>)}
+      <span style={{display:"inline-flex",alignItems:"center",gap:6}}><span style={{background:`${HATCH}, #F7EDD8`,border:"1px dashed #BDB5A8",display:"inline-block",width:16,height:16}}></span>hatched = best guess, could shift</span>
+      <span><span style={{color:"var(--red)"}}>●</span> period expected</span>
+    </div>
+
+    <div className="label" style={{marginTop:22}}>Check a stretch of dates</div>
+    <div className="note" style={{marginBottom:8}}>A residency, a trip, a deadline: see how those days are likely to land.</div>
+    <div className="row" style={{alignItems:"center"}}>
+      <input type="date" value={from} onChange={e=>setFrom(e.target.value)} style={{width:"auto"}}/>
+      <span className="note">to</span>
+      <input type="date" value={to} onChange={e=>setTo(e.target.value)} style={{width:"auto"}}/>
+    </div>
+    {from && to && !sum && <div className="note" style={{marginTop:8}}>Pick dates within the next year.</div>}
+    {sum && <div style={{marginTop:12}}>
+      <div>Of {sum.n} days: <b>{sum.c.strong}</b> likely strong · <b>{sum.c.steady}</b> steady · <b>{sum.c.lighter}</b> lighter{sum.c.uncertain ? <> · <b>{sum.c.uncertain}</b> too uncertain to call</> : null}.</div>
+      {sum.c.uncertain > 0 && <div className="note" style={{fontStyle:"normal"}}>Best guess for all {sum.n}: {sum.g.strong} strong · {sum.g.steady} steady · {sum.g.lighter} lighter.</div>}
+      {sum.strongRuns.slice(0,3).map((r,i) => <div key={i} style={{marginTop:4}}>{sum.c.uncertain ? "Likely strongest window" : "Strongest window"}: <b>{fmtRun(r)}</b>.</div>)}
+      {sum.period.length > 0 && <div style={{marginTop:4}}>A period is likely to start around <b>{fmtD(sum.period[0].d)}</b>.</div>}
+      <div className="kind" style={{fontSize:"1.05rem"}}>{sum.verdict}</div>
+    </div>}
+    <div className="note" style={{marginTop:12,fontSize:".9rem"}}>
+      {f.usingOwn ? "Built from how your own days have gone in each phase" : "Built from general research until you've rated a few weeks"}, and a cycle that can drift by about {f.sigma.toFixed(1)} days each month{f.rough ? " (your cycles have been varying, so the drift is set wider)" : ""}. It can't know your sleep, your drinks or what the day brings.
+    </div>
+    <button className="quiet" onClick={()=>setOpen(false)}>Close</button>
+  </div>;
 }
 const fmtD = d => d.toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"});
 const fmtRun = ([a,b]) => a===b ? fmtD(a.d) : `${fmtD(a.d)} – ${fmtD(b.d)}`;
@@ -508,6 +600,7 @@ function LookAhead({s, entries}){
       {f.usingOwn ? "Based on how your own days have gone in each phase." : "Based on general research for now; once you've rated a few weeks, it switches to your own pattern."}
       {f.rough && " Your cycles have been varying lately, so treat this as a loose sketch."} Sleep and drinks still decide each actual day.
     </div>
+    <FurtherAhead s={s} entries={entries}/>
   </div>;
 }
 
